@@ -218,7 +218,7 @@ class Client(object):
         """
         return "{root}{path}".format(root=unquote(self.webdav.root), path=urn.path())
 
-    def execute_request(self, action, path, data=None, headers_ext=None):
+    def execute_request(self, action, path, data=None, headers_ext=None, stream=True):
         """Generate request to WebDAV server for specified action and path and execute it.
 
         :param action: the action for WebDAV server which should be executed.
@@ -242,7 +242,7 @@ class Client(object):
             if (self.webdav.cert_path and self.webdav.key_path)
             else None,
             data=data,
-            stream=True,
+            stream=stream,
             verify=self.verify,
         )
         if response.status_code == 507:
@@ -297,7 +297,7 @@ class Client(object):
 
         path = Urn.normalize_path(self.get_full_path(directory_urn))
         response = self.execute_request(
-            action="list", path=directory_urn.quote(), headers_ext=headers
+            action="list", path=directory_urn.quote(), headers_ext=headers, stream=False
         )
         if get_info:
             subfiles = WebDavXmlUtils.parse_get_list_info_response(response.content)
@@ -323,7 +323,7 @@ class Client(object):
         :return: an amount of free space in bytes.
         """
         data = WebDavXmlUtils.create_free_space_request_content()
-        response = self.execute_request(action="free", path="", data=data)
+        response = self.execute_request(action="free", path="", data=data, stream=False)
         return WebDavXmlUtils.parse_free_space_response(
             response.content, self.webdav.hostname
         )
@@ -341,7 +341,7 @@ class Client(object):
 
         urn = Urn(remote_path)
         try:
-            response = self.execute_request(action="check", path=urn.quote())
+            response = self.execute_request(action="check", path=urn.quote(), stream=False)
         except RemoteResourceNotFound:
             return False
 
@@ -367,7 +367,7 @@ class Client(object):
 
         try:
             print(f"Making Directory {remote_path}")
-            response = self.execute_request(action="mkdir", path=directory_urn.quote())
+            response = self.execute_request(action="mkdir", path=directory_urn.quote(), stream=False)
             print(f"Made Directory {remote_path}")
         except MethodNotSupported:
             # Yandex WebDAV returns 405 status code when directory already exists
@@ -388,6 +388,7 @@ class Client(object):
         if not self.check(urn.path()):
             raise RemoteResourceNotFound(urn.path())
 
+        # REVISIT: how to ensure all content is consumed or response.close is called.
         response = self.execute_request(action="download", path=urn.quote())
         return response.iter_content(chunk_size=self.chunk_size)
 
@@ -414,6 +415,7 @@ class Client(object):
         if not self.check(urn.path()):
             raise RemoteResourceNotFound(urn.path())
 
+        # REVISIT: how to ensure all content is consumed or response.close is called.
         response = self.execute_request(action="download", path=urn.quote())
         clen_str = response.headers.get("content-length")
         total = int(clen_str) if clen_str is not None else None
@@ -422,6 +424,7 @@ class Client(object):
         if callable(progress):
             progress(current, total, *progress_args)  # zero call
 
+        # REVISIT: how to ensure all content is consumed or response.close is called.
         for chunk in response.iter_content(chunk_size=self.chunk_size):
             buff.write(chunk)
             current += self.chunk_size
@@ -525,6 +528,7 @@ class Client(object):
             raise RemoteResourceNotFound(urn.path())
 
         with open(local_path, "wb") as local_file:
+            # REVISIT: how to ensure all content is consumed or response.close is called.
             response = self.execute_request("download", urn.quote())
             clen_str = response.headers.get("content-length")
             total = int(clen_str) if clen_str is not None else None
@@ -610,6 +614,7 @@ class Client(object):
         if not callable(read_callback):
             raise OptionNotValid(name="read_callback", value=read_callback)
 
+        # REVISIT: how to ensure all content is consumed or response.close is called.
         self.execute_request(action="upload", path=urn.quote(), data=read_callback)
 
     @wrap_connection_error
@@ -627,6 +632,7 @@ class Client(object):
         if not self.check(urn.parent()):
             raise RemoteParentNotFound(urn.path())
 
+        # REVISIT: how to ensure all content is consumed or response.close is called.
         self.execute_request(action="upload", path=urn.quote(), data=buff)
 
     def upload(self, remote_path, local_path, progress=None, progress_args=()):
@@ -755,10 +761,12 @@ class Client(object):
                     yield data
 
             if callable(progress):
+                # REVISIT: how to ensure all content is consumed or response.close is called.
                 self.execute_request(
                     action="upload", path=urn.quote(), data=read_in_chunks(local_file)
                 )
             else:
+                # REVISIT: how to ensure all content is consumed or response.close is called.
                 self.execute_request(action="upload", path=urn.quote(), data=local_file)
 
     def upload_sync(
@@ -837,7 +845,7 @@ class Client(object):
         headers = ["Destination: {url}".format(url=self.get_url(urn_to.quote()))]
         if self.is_dir(urn_from.path()):
             headers.append("Depth: {depth}".format(depth=depth))
-        self.execute_request(action="copy", path=urn_from.quote(), headers_ext=headers)
+        self.execute_request(action="copy", path=urn_from.quote(), headers_ext=headers, stream=False)
 
     @wrap_connection_error
     def move(self, remote_path_from, remote_path_to, overwrite=False):
@@ -864,6 +872,7 @@ class Client(object):
             action="move",
             path=urn_from.quote(),
             headers_ext=[header_destination, header_overwrite],
+            stream=False
         )
 
     @wrap_connection_error
@@ -875,7 +884,7 @@ class Client(object):
         :param remote_path: the remote resource whisch will be deleted.
         """
         urn = Urn(remote_path)
-        self.execute_request(action="clean", path=urn.quote())
+        self.execute_request(action="clean", path=urn.quote(), stream=False)
 
     @wrap_connection_error
     def info(self, remote_path):
@@ -894,7 +903,7 @@ class Client(object):
         urn = Urn(remote_path)
         self._check_remote_resource(remote_path, urn)
 
-        response = self.execute_request(action="info", path=urn.quote())
+        response = self.execute_request(action="info", path=urn.quote(), stream=False)
         path = self.get_full_path(urn)
         return WebDavXmlUtils.parse_info_response(
             content=response.content, path=path, hostname=self.webdav.hostname
@@ -918,7 +927,7 @@ class Client(object):
         self._check_remote_resource(remote_path, urn)
 
         response = self.execute_request(
-            action="info", path=urn.quote(), headers_ext=["Depth: 0"]
+            action="info", path=urn.quote(), headers_ext=["Depth: 0"], stream=False
         )
         path = self.get_full_path(urn)
         return WebDavXmlUtils.parse_is_dir_response(
@@ -942,7 +951,7 @@ class Client(object):
 
         data = WebDavXmlUtils.create_get_property_request_content(option)
         response = self.execute_request(
-            action="get_property", path=urn.quote(), data=data
+            action="get_property", path=urn.quote(), data=data, stream=False
         )
         return WebDavXmlUtils.parse_get_property_response(
             response.content, option["name"]
@@ -977,7 +986,7 @@ class Client(object):
             raise RemoteResourceNotFound(urn.path())
 
         data = WebDavXmlUtils.create_set_property_batch_request_content(option)
-        self.execute_request(action="set_property", path=urn.quote(), data=data)
+        self.execute_request(action="set_property", path=urn.quote(), data=data, stream=False)
 
     @wrap_connection_error
     def lock(self, remote_path=root, timeout=0):
@@ -998,6 +1007,7 @@ class Client(object):
             path=Urn(remote_path).quote(),
             headers_ext=headers_ext,
             data="""<D:lockinfo xmlns:D='DAV:'><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockinfo>""",
+            stream=False
         )
 
         return LockClient(
@@ -1481,4 +1491,4 @@ class LockClient(Client):
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
-        self.execute_request(action="unlock", path=self.__lock_path)
+        self.execute_request(action="unlock", path=self.__lock_path, stream=False)
